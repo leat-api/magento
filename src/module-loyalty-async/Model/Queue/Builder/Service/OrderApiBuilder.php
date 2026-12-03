@@ -8,16 +8,15 @@ use Leat\AsyncQueue\Api\Data\JobInterface;
 use Leat\AsyncQueue\Model\Queue\Request\RequestTypePool;
 use Leat\Loyalty\Api\AppliedGiftCardRepositoryInterface;
 use Leat\Loyalty\Api\OrderLeatBalanceRepositoryInterface;
+use Leat\Loyalty\Helper\GiftcardHelper;
 use Leat\Loyalty\Model\AppliedCouponsManager;
 use Leat\Loyalty\Model\Connector;
 use Leat\Loyalty\Model\CustomerContactLink;
 use Leat\Loyalty\Model\QuoteItem\ExtensionAttributes;
 use Leat\Loyalty\Model\ResourceModel\QuoteItem\ExtensionAttributes as QuoteItemExtensionAttributes;
 use Leat\Loyalty\Model\ResourceModel\SalesRule\ExtensionAttributes as SalesRuleExtensionAttributes;
-use Leat\Loyalty\Setup\Patch\Data\AddLeatGiftcardAttribute;
 use Leat\LoyaltyAsync\Model\Queue\Builder\LoyaltyJobBuilder;
 use Leat\LoyaltyAsync\Model\Queue\Type\Contact\Order\CreateAndProcess;
-use Magento\Catalog\Api\Data\ProductInterface;
 use Magento\Catalog\Model\Product;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\Data\OrderItemInterface;
@@ -69,22 +68,26 @@ class OrderApiBuilder
         protected QuoteItemExtensionAttributes $quoteItemExtensionAttributes,
         protected SalesRuleExtensionAttributes $salesRuleExtensionAttributes,
         protected Json $json,
-        protected DateTime $dateTime
+        protected DateTime $dateTime,
+        protected GiftcardHelper $giftcardHelper,
+        protected GiftcardPurchaseBuilder $giftcardPurchaseBuilder
     ) {
     }
 
     /**
-     * Creates a queued job for processing the given order in Leat.
+     * One job per order, so an admin sees the order was picked up at once and a giftcard order cannot be exported
+     * without its giftcard links: the giftcards of the order are created and emailed first in the same job (four
+     * requests per giftcard unit), then the `CreateAndProcess` request sends the order. A customer gets the
+     * giftcard even when Leat rejects the order: the giftcard exists in Leat by then, the order is a sync problem. The giftcard items are flagged as exported
+     * so the giftcard cron leaves them alone. Call it inside a DB transaction: the giftcard items are row locked.
      *
-     * The method:
-     * - resolves the customer contact UUID and business profile UUID,
-     * - creates a new job for the order's customer,
-     * - builds the order payload,
-     * - adds a `CreateAndProcess` request to the job,
-     * - returns the created job.
+     * When the order cannot be exported (no contact UUID, shop UUID or line items) nothing is added or flagged, and
+     * the giftcard cron creates the giftcards instead.
      *
      * @param OrderInterface $order Order to convert into a queue job.
-     * @return JobInterface|null The created job, or null when required context is missing.
+     * @return JobInterface|null The created job, or null when required context or line items are missing.
+     * @throws \Magento\Framework\Exception\LocalizedException
+     * @throws \Magento\Framework\Exception\NoSuchEntityException
      */
     public function addTransactionJob(OrderInterface $order): ?JobInterface
     {
@@ -93,19 +96,47 @@ class OrderApiBuilder
             return null;
         }
 
-        $jobBuilder = $this->jobBuilder
-            ->newJob($order->getCustomerId())
-            ->setStoreId($context['store_id']);
-
         $this->setOrder($order);
         $orderData = $this->buildOrderPayload($order, $context['contact_uuid'], $context['shop_uuid']);
         $this->setOrder(null);
 
+        // Leat rejects an order without line items with a 400, so never send one.
+        if (empty($orderData['line_items'])) {
+            $this->connector->getLogger()->log(sprintf(
+                'Order %s has no exportable line items, not exporting to Leat',
+                $order->getIncrementId()
+            ));
+            return null;
+        }
+
+        $jobBuilder = $this->jobBuilder
+            ->newJob($order->getCustomerId())
+            ->setStoreId($context['store_id']);
+
+        $giftcardItems = [];
+        if ($this->connector->getConfig()->isGiftcardEnabled($context['store_id'])) {
+            $giftcardItems = $this->giftcardPurchaseBuilder->lockUnexportedItems(
+                $this->giftcardPurchaseBuilder->getUnexportedGiftcardItems($order)
+            );
+        }
+        foreach ($giftcardItems as $giftcardItem) {
+            $this->giftcardPurchaseBuilder->addGiftcardPurchasesToJob($jobBuilder, $order, $giftcardItem);
+        }
+
+        // The admin can fill in the suffix on the request when Leat already has an order with these identifiers.
         $jobBuilder->addRequest([
             CreateAndProcess::DATA_ORDER_KEY => $orderData,
+            CreateAndProcess::DATA_ADMIN_EXPORT_SUFFIX_KEY => '',
         ], CreateAndProcess::getTypeCode());
 
-        return $jobBuilder->create();
+        // The requests of the giftcard units are identical; debouncing would drop all but the first.
+        $job = $jobBuilder->create(empty($giftcardItems));
+
+        foreach ($giftcardItems as $giftcardItem) {
+            $this->giftcardPurchaseBuilder->markOrderItem($giftcardItem);
+        }
+
+        return $job;
     }
 
     /**
@@ -241,7 +272,8 @@ class OrderApiBuilder
     /**
      * Builds the exportable line items for the given order.
      *
-     * Items without a product or dummy items are skipped by `filterOrderItems()`.
+     * Items without a product or dummy items are skipped by `filterOrderItems()`. A giftcard item can become
+     * several lines, one per giftcard transaction (see `splitByGiftcardTransactions()`).
      *
      * @param OrderInterface $order Order to convert into line items.
      * @return array<int, array<string, mixed>>
@@ -255,7 +287,10 @@ class OrderApiBuilder
                 continue;
             }
 
-            $orderItems[] = $this->buildLineItemForProduct($product, $orderItem);
+            array_push(
+                $orderItems,
+                ...$this->splitByGiftcardTransactions($this->buildLineItemForProduct($product, $orderItem), $orderItem)
+            );
         }
 
         return $orderItems;
@@ -269,6 +304,7 @@ class OrderApiBuilder
      * @param int $totalAmount Total amount in minor units.
      * @param int $discountAmount Discount amount in minor units.
      * @param string|null $reason Optional reason field.
+     * @param string|null $externalIdentifier Line identifier when the item is split over several lines.
      * @return array<string, mixed>
      */
     protected function buildLineItemCore(
@@ -276,10 +312,11 @@ class OrderApiBuilder
         int $quantity,
         int $totalAmount,
         int $discountAmount,
-        ?string $reason = null
+        ?string $reason = null,
+        ?string $externalIdentifier = null
     ): array {
         $item = [
-            'external_identifier' => $this->getOrderItemExternalIdentifier($orderItem),
+            'external_identifier' => $externalIdentifier ?? $this->getOrderItemExternalIdentifier($orderItem),
             'quantity' => $quantity,
             'total_amount' => $totalAmount,
             'discount_amount' => $discountAmount,
@@ -317,15 +354,140 @@ class OrderApiBuilder
             $lineItem['sub_line_items'] = $subLineItems;
         }
 
-        $giftcardTransactionUuid = $orderItem->getData('leat_giftcard_object_uuid');
-        if ($giftcardTransactionUuid) {
-            $lineItem['offer'] = [
-                'uuid' => $giftcardTransactionUuid,
-                'type' => 'GIFTCARD_TRANSACTION',
-            ];
+        return $lineItem;
+    }
+
+    /**
+     * Splits a giftcard line so every giftcard transaction is linked: Leat takes one `result` per line item, and
+     * a giftcard item with quantity 3 has three transactions. Each giftcard gets a line of quantity 1; units
+     * without a giftcard stay together on one last line. The first line keeps the normal identifier, so an
+     * item that is not split is sent exactly as before. Amounts are shared per unit, the rounding difference
+     * goes to the last line, so the lines add up to the item.
+     *
+     * The giftcards are usually created by the same job, before the order is sent, so their transaction UUIDs do
+     * not exist yet. Such a line gets CreateAndProcess::LINE_GIFTCARD_LINK_KEY instead of `result`, which
+     * CreateAndProcess turns into the `result` when it runs.
+     *
+     * @param array<string, mixed> $lineItem Line item of the whole order item.
+     * @param OrderItemInterface $orderItem
+     * @return array<int, array<string, mixed>>
+     */
+    protected function splitByGiftcardTransactions(array $lineItem, OrderItemInterface $orderItem): array
+    {
+        $uuids = $this->giftcardHelper->getGiftcardTransactionUuids($orderItem);
+        $quantity = (int) $lineItem['quantity'];
+        $linked = $this->getLinkedLineCount($orderItem);
+        $quantities = $this->getLineQuantities($quantity, $linked);
+
+        $lines = [];
+        $totalLeft = (int) $lineItem['total_amount'];
+        $discountLeft = (int) $lineItem['discount_amount'];
+        foreach ($quantities as $index => $lineQuantity) {
+            $isLast = $index === count($quantities) - 1;
+            $line = $lineItem;
+            if ($index > 0) {
+                unset($line['sub_line_items']);
+            }
+
+            $line['external_identifier'] = $this->getSplitLineExternalIdentifier($orderItem, $index);
+            $line['quantity'] = $lineQuantity;
+            $line['total_amount'] = $isLast ? $totalLeft : intdiv((int) $lineItem['total_amount'] * $lineQuantity, $quantity);
+            $line['discount_amount'] = $isLast ? $discountLeft : intdiv((int) $lineItem['discount_amount'] * $lineQuantity, $quantity);
+            $totalLeft -= $line['total_amount'];
+            $discountLeft -= $line['discount_amount'];
+
+            if (isset($uuids[$index])) {
+                // Leat reads the giftcard transaction from `result`; `offer` is ignored on line items.
+                $line['result'] = ['type' => 'GIFTCARD_TRANSACTION', 'uuid' => $uuids[$index]];
+            } elseif ($index < $linked) {
+                $line[CreateAndProcess::LINE_GIFTCARD_LINK_KEY] = [
+                    'order_item_id' => (int) $orderItem->getItemId(),
+                    'index' => $index,
+                ];
+            }
+
+            $lines[] = $line;
         }
 
-        return $lineItem;
+        return $lines;
+    }
+
+    /**
+     * The lines of an item must not depend on whether its giftcard jobs have run yet, or the discount line
+     * identifiers and the split would change between builds. Number of quantity-1 lines of the item: one per
+     * giftcard (GiftcardHelper::getGiftcardQty()), or per transaction already linked if that is more, capped at
+     * the ordered quantity.
+     *
+     * @param OrderItemInterface $orderItem
+     * @return int
+     */
+    protected function getLinkedLineCount(OrderItemInterface $orderItem): int
+    {
+        $count = count($this->giftcardHelper->getGiftcardTransactionUuids($orderItem));
+        $order = $this->getOrder();
+        if ($order
+            && $this->giftcardHelper->itemIsGiftcard($orderItem)
+            && $this->connector->getConfig()->isGiftcardEnabled((int) $order->getStoreId())
+        ) {
+            $count = max($count, $this->giftcardHelper->getGiftcardQty($order, $orderItem));
+        }
+
+        return min($count, (int) $orderItem->getQtyOrdered());
+    }
+
+    /**
+     * Quantities of the lines an order item is sent as (see splitByGiftcardTransactions()): 1 per giftcard,
+     * then one line with the rest. An item without giftcards is one line.
+     *
+     * @param int $quantity Ordered quantity of the item
+     * @param int $transactionCount Number of giftcards of the item (getLinkedLineCount())
+     * @return int[]
+     */
+    protected function getLineQuantities(int $quantity, int $transactionCount): array
+    {
+        $linked = min($transactionCount, $quantity);
+        if ($linked === 0) {
+            return [$quantity];
+        }
+
+        $quantities = array_fill(0, $linked, 1);
+        if ($quantity > $linked) {
+            $quantities[] = $quantity - $linked;
+        }
+
+        return $quantities;
+    }
+
+    /**
+     * Identifiers of the lines an order item is sent as, so discounts can point at all of them.
+     *
+     * @param OrderItemInterface $orderItem
+     * @return string[]
+     */
+    protected function getLineItemExternalIdentifiers(OrderItemInterface $orderItem): array
+    {
+        return array_map(
+            fn(int $index) => $this->getSplitLineExternalIdentifier($orderItem, $index),
+            array_keys($this->getLineQuantities(
+                (int) $orderItem->getQtyOrdered(),
+                $this->getLinkedLineCount($orderItem)
+            ))
+        );
+    }
+
+    /**
+     * Identifier of the n-th (0-based) line of an order item: the first line keeps the item identifier, so orders
+     * sent before the split, and items that are not split, keep matching. The `#` keeps the suffix apart from SKUs,
+     * which often end in `_2` or `-2`.
+     *
+     * @param OrderItemInterface $orderItem
+     * @param int $index
+     * @return string
+     */
+    protected function getSplitLineExternalIdentifier(OrderItemInterface $orderItem, int $index): string
+    {
+        $identifier = $this->getOrderItemExternalIdentifier($orderItem);
+        return $index === 0 ? $identifier : sprintf('%s#%d', $identifier, $index + 1);
     }
 
     /**
@@ -545,9 +707,9 @@ class OrderApiBuilder
             $originalPrice = 0.0;
             if (!empty($giftQuoteLineItems[$ruleId])) {
                 foreach ($giftQuoteLineItems[$ruleId] as $orderItem) {
-                    $lineItems[] = [
-                        'external_identifier' => $this->getOrderItemExternalIdentifier($orderItem),
-                    ];
+                    foreach ($this->getLineItemExternalIdentifiers($orderItem) as $identifier) {
+                        $lineItems[] = ['external_identifier' => $identifier];
+                    }
                     $originalPrice += $orderItem->getBaseOriginalPrice() - $orderItem->getBaseDiscountAmount();
                 }
             }
@@ -641,7 +803,9 @@ class OrderApiBuilder
             foreach (explode(',', $appliedRuleIds) as $ruleId) {
                 $ruleId = (int) trim($ruleId);
                 if ($ruleId) {
-                    $map[$ruleId][] = ['external_identifier' => $this->getOrderItemExternalIdentifier($orderItem)];
+                    foreach ($this->getLineItemExternalIdentifiers($orderItem) as $identifier) {
+                        $map[$ruleId][] = ['external_identifier' => $identifier];
+                    }
                 }
             }
         }
@@ -871,22 +1035,19 @@ class OrderApiBuilder
     }
 
     /**
-     * Filters out order items that should not be exported.
+     * Filters out order items that should not be exported (dummy order items).
      *
-     * This excludes:
-     * - dummy order items,
-     * - Leat gift card items when the store configuration says to exclude them.
+     * Giftcards are always exported: tax, totals and discounts cover the whole order, so dropping
+     * lines would make the payload inconsistent. Excluding points for giftcards is done in Leat.
      *
      * @param Order $order Order to inspect.
      * @return array<int, OrderItemInterface>
      */
     protected function filterOrderItems(Order $order): array
     {
-        $filterGiftcardProducts = !$this->connector->getConfig()->getGiftcardPointExclusionStatus((int) $order->getStoreId());
         $orderItems = [];
         foreach ($order->getItems() as $orderItem) {
-            $product = $orderItem->getProduct();
-            if ($orderItem->isDummy() || ($filterGiftcardProducts && $product && $this->isLeatGiftcard($product))) {
+            if ($orderItem->isDummy()) {
                 continue;
             }
 
@@ -897,11 +1058,12 @@ class OrderApiBuilder
     }
 
     /**
-     * Returns true when the order contains giftcard items that have not yet received a
-     * transaction UUID from the Leat API (i.e. GiftcardTransaction queue job not yet run).
-     *
-     * Used by OrderExport to defer exporting until giftcard processing is complete so that
-     * the UUID can be attached to the line item offer.
+     * Giftcards created by the giftcard cron (orders from before the one-job export, or orders the export skipped
+     * at first) run in their own jobs; the order export waits for them so every transaction can be linked as the
+     * `result` of a line item. True when such an item, already flagged as exported, does not have a transaction
+     * UUID for every giftcard (one per unit, see GiftcardHelper::getGiftcardQty()). Items not flagged yet get
+     * their giftcards in the order job itself (addTransactionJob()), so they are not waited for. The wait stops
+     * after GIFTCARD_UUID_WAIT_TIMEOUT_SECONDS.
      *
      * @param OrderInterface $order Order to inspect.
      * @return bool
@@ -919,12 +1081,18 @@ class OrderApiBuilder
         }
 
         foreach ($order->getItems() as $orderItem) {
-            $product = $orderItem->getProduct();
-            if (!$product || $orderItem->isDummy()) {
+            // The child of a configurable is a dummy item: the parent is the one that is checked. The UUID is saved
+            // on both by GiftcardTransaction.
+            if ($orderItem->isDummy()) {
                 continue;
             }
 
-            if ($this->isLeatGiftcard($product) && !$orderItem->getData('leat_giftcard_object_uuid')) {
+            // One transaction per giftcard created; wait until all of them are there.
+            if ($this->giftcardHelper->itemIsGiftcard($orderItem)
+                && $orderItem->getGiftcardExportedToLeat()
+                && count($this->giftcardHelper->getGiftcardTransactionUuids($orderItem))
+                    < $this->giftcardHelper->getGiftcardQty($order, $orderItem)
+            ) {
                 return true;
             }
         }
@@ -958,18 +1126,6 @@ class OrderApiBuilder
         }
 
         return sprintf('%s_%s', $incrementIdPrefix, $this->getOrder()->getIncrementId());
-    }
-
-    /**
-     * Determines whether the given product is marked as a Leat gift card product.
-     *
-     * @param ProductInterface $product Product to inspect.
-     * @return bool
-     */
-    protected function isLeatGiftcard(ProductInterface $product): bool
-    {
-        $giftcardAttrValue = $product->getData(AddLeatGiftcardAttribute::GIFTCARD_ATTRIBUTE_CODE);
-        return $giftcardAttrValue && $giftcardAttrValue !== '0';
     }
 
     /**

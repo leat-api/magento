@@ -118,7 +118,8 @@ All interactions with the Leat API should follow a layered architecture:
 ### Builder Services
 
 - ContactBuilder - Handles contact creation and updates
-- OrderBuilder - Manages order synchronization (legacy transaction mode)
+- OrderBuilder - Manages order synchronization (legacy transaction mode). Only this legacy export honours the giftcard points
+  exclusion setting (`leat/giftcard/disable_giftcard_points_exclusion`); the Order API export always sends giftcards
 - **OrderApiBuilder** (`Builder/Service/OrderApiBuilder`) - Builds full order payloads for the Leat Order API.
   Resolves customer contact UUID, shop UUID, line items, discounts, charges, payments, and timestamps.
   Used by `Cron/Order/OrderExport` when Order API mode is enabled.
@@ -149,16 +150,40 @@ Magento newsletter status is mirrored to Leat subscription types.
 
 ## Job validation
 
-`Plugin/JobDigest/JobValidation` lets a job run while earlier jobs of the same customer are still open, when another job
-of that customer has an unsynced `contact_create` request (`JobQueries::hasContactCreateRequest()`): the contact has to
-be created first. The admin job grid must agree with the cron, so `Model/ResourceModel/ContactCreateExemption` repeats
-the rule in SQL and registers it as a `BlockExemption` on the grid. Change one, change the other.
+A job normally waits while earlier jobs of the same customer are open. This module registers two exemptions in
+`Leat\AsyncQueue\Model\ResourceModel\Job\BlockExemptions` (di.xml), which both the cron (`JobDigest::validateJob()`)
+and the admin job grid use, so the two cannot disagree:
+- `contact_create` (`Model/ResourceModel/ContactCreateExemption`): another job of the customer has an unsynced
+  `contact_create` request; the contact has to be created first. A giftcard order job (with `create_and_process`)
+  does not count, so a return of that order cannot run before the order is in Leat.
+- `rejected_order` (`Model/ResourceModel/RejectedOrderExemption`): every earlier open job is only waiting on an admin
+  because its order request ran out of retries (e.g. rejected by Leat).
 
 ## Cron Jobs
 
 The module provides several scheduled tasks:
 - **OrderExport** (`Cron/Order/OrderExport`) - Exports new orders to Leat. When Order API mode is enabled, uses
   `OrderApiBuilder` to submit full order payloads. Falls back to legacy per-item transactions when legacy mode is on.
+  In Order API mode a giftcard order is **one job**: per giftcard unit `contact_create`, `giftcard_create`,
+  `giftcard_transaction`, `giftcard_email`, then `create_and_process`. The customer gets the giftcards even when Leat
+  rejects the order: they exist in Leat by then, the order is a sync problem for an admin. The giftcard items are flagged
+  (`giftcard_exported_to_leat`) in the same DB transaction. `CreateAndProcess` fills in the line `result` from the
+  transaction UUIDs on the order item when it runs. A retry skips the synced giftcard requests, so giftcards are never
+  created twice.
+- **Order already exists in Leat:** a `create_and_process` request has `"admin_export_suffix": ""` next to `order`.
+  When Leat rejects the order with "An order already exists for that external identifier", an admin sets it (e.g.
+  `ADMIN`; `_ADMIN` gives the same) on the request payload and resets the attempts. Every identifier of the order's
+  own records (order, lines, discounts, charges and the references between them) is then sent as
+  `1_000000053_24-MB01_ADMIN`; the product SKU and the `SHIPPING`/`TAX` charge definitions are left alone. On success
+  the suffix is saved in `sales_order.leat_export_suffix`, and `ReturnApiBuilder` uses it to find the order and its
+  lines for refunds. Only use it when the existing Leat order is a *different* order (e.g. another environment on the
+  same Leat account, increment ids reused). If it is this same order (an earlier send went through but the response
+  was lost), mark the request as synced instead: a suffix would put the order in Leat twice.
+- **GiftcardProductExport** (`Cron/Order/GiftcardProductExport`) - Fallback: one job per giftcard unit for the orders
+  `OrderExport` will not pick up (guests, legacy mode, order export disabled, customer outside the mapped groups,
+  order already exported or older than 6 hours, status not allowed). Both crons claim an item with a row lock
+  (`Model/ResourceModel/GiftcardOrderItem`) before adding requests. For such an order, `OrderExport` waits (at most
+  2 hours) until the giftcard jobs have added their transaction UUIDs.
 - **ReturnExport** (`Cron/Order/ReturnExport`) - Exports credit memos as returns to Leat. Processes credit memos
   created within a 6-hour window (`CREDITMEMO_RETRIEVAL_CUTOFF`), skips memos whose parent order was not exported
   to Leat, and marks each processed memo with `exported_to_leat = true`. Uses `ReturnApiBuilder`.

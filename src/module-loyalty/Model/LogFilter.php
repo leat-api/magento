@@ -102,11 +102,12 @@ class LogFilter
 
     /**
      * Hide a secret, keeping the last characters of long ones so entries can still be told apart.
+     * Public so code that has to put a secret inside a message text masks it the same way as the context.
      *
      * @param string $value
      * @return string
      */
-    private function mask(string $value): string
+    public function mask(string $value): string
     {
         return strlen($value) > self::FULLY_HIDDEN_UP_TO ? '***' . substr($value, -self::VISIBLE_TAIL) : '***';
     }

@@ -4,6 +4,7 @@
     <table name="sales_order">
         <column xsi:type="boolean" name="exported_to_leat" nullable="false" default="0" comment="Order has been exported to leat"/>
         <column xsi:type="timestamp" name="exported_to_leat_at" nullable="true" comment="Order has been exported to leat at"/>
+        <column xsi:type="varchar" name="leat_export_suffix" length="64" nullable="true" comment="Suffix (e.g. _ADMIN) the order identifiers were sent to Leat with"/>
         <column xsi:type="decimal" name="leat_loyalty_balance_amount" scale="4" precision="12" nullable="true" default="0" comment="Leat prepaid balance amount used"/>
         <column xsi:type="decimal" name="leat_loyalty_refunded" scale="4" precision="12" nullable="true" default="0" comment="Leat prepaid balance amount refunded"/>
         <column xsi:type="varchar" name="leat_loyalty_prepaid_transaction_uuid" length="36" nullable="true" comment="Leat prepaid transaction UUID"/>
@@ -18,7 +19,7 @@
     <table name="sales_order_item">
         <column xsi:type="boolean" name="giftcard_exported_to_leat" nullable="false" default="0" comment="Giftcard has been exported to leat"/>
         <column xsi:type="timestamp" name="giftcard_exported_to_leat_at" nullable="true" comment="Giftcard has been exported to leat at"/>
-        <column xsi:type="varchar" name="leat_giftcard_object_uuid" length="36" nullable="true" comment="Leat giftcard transaction UUID"/>
+        <column xsi:type="text" name="leat_giftcard_object_uuid" nullable="true" comment="JSON list of Leat giftcard transaction UUIDs"/>
     </table>
     <table name="quote">
         <column xsi:type="decimal" name="leat_loyalty_balance_amount" scale="4" precision="12" nullable="true" default="0" comment="Leat prepaid balance amount used"/>

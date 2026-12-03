@@ -147,9 +147,11 @@ class JobRepository implements JobRepositoryInterface
 
     /**
      * Check if the current job does not have any prerequisites that have failed syncing.
+     * Only jobs of the same customer and the same source count.
      *
      * @param \Leat\AsyncQueue\Model\Job $job
      * @return bool
+     * @throws \Magento\Framework\Exception\LocalizedException
      */
     public function hasUncompletedParent(JobInterface $job): bool
     {
@@ -157,20 +159,10 @@ class JobRepository implements JobRepositoryInterface
             return false;
         }
 
-        $select = $this->resource->getConnection()->select()->from(
-            $this->resource->getConnection()->getTableName('async_queue_job'),
-            'job_id'
-        )->where(
-            'relation_id = ?',
-            $job->getRelationId()
-        )->where(
-            'completed = ?',
-            false
-        )->where(
-            'job_id < ?',
-            $job->getJobId()
+        return $this->resource->hasOpenEarlierJob(
+            (int) $job->getJobId(),
+            (string) $job->getRelationId(),
+            $job->getSourceId()
         );
-
-        return !empty($this->resource->getConnection()->fetchAll($select));
     }
 }

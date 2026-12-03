@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Leat\LoyaltyFrontend\ViewModel;
 
+use Leat\Loyalty\Helper\GiftcardHelper;
 use Leat\Loyalty\Model\Config;
-use Leat\Loyalty\Setup\Patch\Data\AddLeatGiftcardAttribute;
 use Magento\Framework\View\Element\Block\ArgumentInterface;
 use Magento\Framework\Registry;
 use Magento\Catalog\Api\Data\ProductInterface;
@@ -23,6 +23,7 @@ class GiftcardProduct implements ArgumentInterface
      * @param StoreManagerInterface $storeManager
      * @param Currency $currency
      * @param EavConfig $eavConfig
+     * @param GiftcardHelper $giftcardHelper Holds the one definition of a giftcard
      */
     public function __construct(
         protected Registry $registry,
@@ -30,7 +31,8 @@ class GiftcardProduct implements ArgumentInterface
         protected PriceHelper $priceHelper,
         protected StoreManagerInterface $storeManager,
         protected Currency $currency,
-        protected EavConfig $eavConfig
+        protected EavConfig $eavConfig,
+        protected GiftcardHelper $giftcardHelper
     ) {
     }
 
@@ -65,19 +67,15 @@ class GiftcardProduct implements ArgumentInterface
     }
 
     /**
-     * Check if the current product is a Leat Giftcard
+     * Shows the giftcard form only on products the module treats as a giftcard (see GiftcardHelper).
      *
      * @return bool
+     * @throws \Magento\Framework\Exception\NoSuchEntityException
      */
     public function isLeatGiftcard(): bool
     {
         $product = $this->getProduct();
-        if (!$product) {
-            return false;
-        }
-
-        $giftcardAttrValue = $product->getData(AddLeatGiftcardAttribute::GIFTCARD_ATTRIBUTE_CODE);
-        return $giftcardAttrValue && $giftcardAttrValue !== '0';
+        return $product && $this->giftcardHelper->productIsGiftcard($product);
     }
 
     /**

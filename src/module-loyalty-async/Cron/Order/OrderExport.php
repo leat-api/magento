@@ -109,7 +109,9 @@ class OrderExport extends AbstractCron
      * Steps performed for each order:
      * - determine whether the order status and payment method are eligible,
      * - ensure the customer exists or queue a contact creation job,
-     * - create a transaction job using either the legacy or API builder,
+     * - in API mode, wait while giftcards created by the giftcard cron have no transaction UUID yet,
+     * - create a transaction job using either the legacy or API builder (in API mode the job also creates the
+     *   order's giftcards, see OrderApiBuilder::addTransactionJob()),
      * - mark the order as exported,
      * - commit the transaction or roll back on failure.
      *

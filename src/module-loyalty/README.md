@@ -78,6 +78,34 @@ When using Order API mode, the following can be included in the payload via admi
 - **Include Shipping as Charge** – Adds shipping cost as a separate charge entry.
 - **Shipping Tax Separate** – Reports shipping tax independently rather than bundled into the shipping charge.
 
+### Order API Export Rules
+
+- **All lines are exported, giftcards included.** Tax, totals and discounts cover the whole order, so lines are never
+  dropped from `line_items`. Not giving points on giftcards is set in Leat, with an exclusion on the earn rule. The
+  *Disable Giftcard Points Exclusion* setting only applies to the legacy transaction export.
+- **Giftcards** are sent with the line item `result`: `{"type": "GIFTCARD_TRANSACTION", "uuid": "<transaction uuid>"}`.
+  The UUID is the giftcard **transaction** (not the giftcard). Every unit gets its own giftcard and transaction, and
+  `GiftcardTransaction` adds each UUID to the JSON list in `sales_order_item.leat_giftcard_object_uuid`, on the item
+  and its parent. In Order API mode the giftcards are created in the order's own job, before `create_and_process`;
+  the UUIDs don't exist when the job is built, so the line gets `_giftcard_transaction: {order_item_id, index}` and
+  `CreateAndProcess` swaps it for the `result` when it sends the order. A giftcard without a transaction (e.g. "not
+  upgradeable") is sent without `result` and logged. Giftcards created by the giftcard cron instead (see the
+  LoyaltyAsync README) are waited for by `OrderExport`, at most 2 hours.
+- **A giftcard item with quantity > 1 is split**, because Leat takes one `result` per line item: one line of
+  quantity 1 per giftcard (`GiftcardHelper::getGiftcardQty()`), then one line with the rest (e.g. cancelled units).
+  Identifiers: the first line keeps `{store}_{increment}_{sku}`, the others get `#2`, `#3`, ... Amounts are shared
+  per unit, the last line takes the rounding difference. Discounts list all lines of the item, and `ReturnApiBuilder`
+  spreads a returned quantity over the lines that still have value in Leat.
+- **What is a giftcard** is defined once, in `GiftcardHelper::productIsGiftcard()`: a configurable with
+  `is_leat_giftcard` set, or a simple/virtual child of one. The giftcard cron (creates the giftcard), the order export
+  (adds it to the order job), the admin and the storefront all use it. `giftcard_value` alone does not make a product a giftcard:
+  no giftcard would be created for it, so the export would wait 2 hours for nothing.
+- **An order without line items is never sent.** Leat rejects it with a 400, so `OrderApiBuilder::addTransactionJob()`
+  returns `null` and logs it.
+- **A 4xx from Leat is not retried.** The request goes to *Needs admin intervention* with the `errors` of Leat in its
+  latest failure. Its job stays open and visible, and does not hold back the customer's later jobs (the
+  `rejected_order` BlockExemption, see the AsyncQueue README).
+
 ### Discount Breakdown Observers
 
 Three observers work together to capture a per-rule, per-tax-rate discount breakdown on the quote and propagate

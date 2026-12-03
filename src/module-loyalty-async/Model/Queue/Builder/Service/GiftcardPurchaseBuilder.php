@@ -13,6 +13,7 @@ use Leat\Loyalty\Model\Config;
 use Leat\Loyalty\Model\CustomerContactLink;
 use Leat\Loyalty\Model\ResourceModel\Loyalty\GiftcardResource;
 use Leat\LoyaltyAsync\Model\Queue\Builder\LoyaltyJobBuilder;
+use Leat\LoyaltyAsync\Model\ResourceModel\GiftcardOrderItem;
 use Leat\LoyaltyAsync\Model\Queue\Type\Contact\ContactCreate;
 use Leat\LoyaltyAsync\Model\Queue\Type\Giftcard\GiftcardCreate;
 use Leat\LoyaltyAsync\Model\Queue\Type\Giftcard\GiftcardEmail;
@@ -25,6 +26,10 @@ use Magento\Sales\Api\Data\OrderItemInterface;
 use Magento\Sales\Api\OrderItemRepositoryInterface;
 use Magento\Sales\Model\Order;
 
+/**
+ * Builds the requests that create, load and email a giftcard per giftcard unit bought. Used by the order export
+ * (giftcards in the order's own job) and by the giftcard cron (one job per unit, for orders the export skips).
+ */
 class GiftcardPurchaseBuilder
 {
     protected Order|OrderInterface $order;
@@ -36,7 +41,8 @@ class GiftcardPurchaseBuilder
         protected GiftcardHelper $giftcardHelper,
         protected CustomerContactLink $customerContactLink,
         protected Config $config,
-        protected OrderItemRepositoryInterface $orderItemRepository
+        protected OrderItemRepositoryInterface $orderItemRepository,
+        protected GiftcardOrderItem $giftcardOrderItemResource
     ) {
     }
 
@@ -54,11 +60,8 @@ class GiftcardPurchaseBuilder
         $jobs = [];
         $this->setOrder($order);
 
-        if ($order->canInvoice()) {
-            $qty = $orderItem->getQtyOrdered() - $orderItem->getQtyCanceled();
-        } else {
-            $qty = $orderItem->getQtyInvoiced() - ($orderItem->getQtyCanceled() + $orderItem->getQtyRefunded());
-        }
+        // One giftcard per unit; the order export waits for the same number of transactions.
+        $qty = $this->giftcardHelper->getGiftcardQty($order, $orderItem);
 
         for ($index = 0; $index < $qty; $index++) {
             $jobBuilder = $this->jobBuilder
@@ -68,6 +71,97 @@ class GiftcardPurchaseBuilder
         }
 
         return $jobs;
+    }
+
+    /**
+     * The order export puts the giftcards in the order's own job, so one giftcard order is one job: giftcards first
+     * (each emailed right after it is loaded), then the order. Adds the four giftcard requests once per giftcard unit
+     * of the item.
+     *
+     * @param JobBuilder $jobBuilder Builder of the job the requests are added to
+     * @param OrderInterface $order
+     * @param OrderItemInterface $orderItem Giftcard item (simple/virtual child)
+     * @return JobBuilder
+     * @throws LocalizedException
+     * @throws NoSuchEntityException
+     */
+    public function addGiftcardPurchasesToJob(
+        JobBuilder $jobBuilder,
+        OrderInterface $order,
+        OrderItemInterface $orderItem
+    ): JobBuilder {
+        $this->setOrder($order);
+        $qty = $this->giftcardHelper->getGiftcardQty($order, $orderItem);
+        for ($index = 0; $index < $qty; $index++) {
+            $this->addGiftcardPurchaseToJob($jobBuilder, $orderItem);
+        }
+
+        return $jobBuilder;
+    }
+
+    /**
+     * The order export and the giftcard cron must pick the same items as giftcards, or one of them creates
+     * giftcards the other does not know about. Same selection as the giftcard cron: a simple/virtual giftcard child
+     * whose giftcards were not created yet.
+     *
+     * @param OrderInterface $order
+     * @return OrderItemInterface[]
+     * @throws LocalizedException
+     * @throws NoSuchEntityException
+     */
+    public function getUnexportedGiftcardItems(OrderInterface $order): array
+    {
+        $productIds = $this->giftcardHelper->getGiftcardProducts((int) $order->getStoreId(), true, true, true);
+        $items = [];
+        foreach ($order->getItems() as $orderItem) {
+            if (!$orderItem->getGiftcardExportedToLeat() && in_array($orderItem->getProductId(), $productIds)) {
+                $items[] = $orderItem;
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * The loaded items can be stale when the other cron created their giftcards in the meantime; creating them
+     * again costs real money. Keeps the items that are still not exported and locks them until the caller's DB
+     * transaction ends, so call this inside that transaction, right before adding the requests.
+     *
+     * @param OrderItemInterface[] $orderItems
+     * @return OrderItemInterface[]
+     * @throws LocalizedException
+     */
+    public function lockUnexportedItems(array $orderItems): array
+    {
+        $ids = $this->giftcardOrderItemResource->lockUnexportedItemIds(
+            array_map(fn(OrderItemInterface $item) => (int) $item->getItemId(), $orderItems)
+        );
+
+        return array_values(array_filter(
+            $orderItems,
+            fn(OrderItemInterface $item) => in_array((int) $item->getItemId(), $ids, true)
+        ));
+    }
+
+    /**
+     * Flags the item (and its configurable parent) so neither cron creates its giftcards again. Written straight
+     * to the table (see GiftcardOrderItem); the loaded instances are updated too, so a later save of the order
+     * keeps the flag.
+     *
+     * @param OrderItemInterface $orderItem
+     * @return void
+     * @throws LocalizedException
+     */
+    public function markOrderItem(OrderItemInterface $orderItem): void
+    {
+        $this->giftcardOrderItemResource->markExported(
+            array_filter([(int) $orderItem->getItemId(), (int) $orderItem->getParentItemId()])
+        );
+
+        foreach (array_filter([$orderItem, $orderItem->getParentItem()]) as $item) {
+            $item->setGiftcardExportedToLeat(true);
+            $item->setGiftcardExportedToLeatAt(new \DateTime());
+        }
     }
 
     /**

@@ -835,6 +835,9 @@ class Config
      * 0 = filter out gift cards from points calculation
      * 1 = include gift cards in points calculation
      *
+     * Only used by the legacy per-item export (OrderBuilder). The Order API export (OrderApiBuilder) always sends
+     * giftcards; excluding them from points is configured in Leat there.
+     *
      * @param int|null $storeId
      * @return bool
      */

@@ -21,7 +21,6 @@ use Magento\Framework\FlagFactory;
 use Magento\Framework\FlagManager;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use Magento\Sales\Api\Data\OrderInterface;
-use Magento\Sales\Api\Data\OrderItemInterface;
 use Magento\Sales\Api\OrderItemRepositoryInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Sales\Model\Order;
@@ -99,6 +98,15 @@ class GiftcardProductExport extends AbstractCron
         }
     }
 
+    /**
+     * Fallback for giftcards the order export will not create in the order's own job (see isLeftToOrderExport()):
+     * one job per giftcard unit. Each item is claimed under a row lock, so the two crons never both create it.
+     *
+     * @param int $storeId
+     * @return void
+     * @throws \Magento\Framework\Exception\LocalizedException
+     * @throws \Magento\Framework\Exception\NoSuchEntityException
+     */
     protected function processGiftcardPurchases(int $storeId): void
     {
         $this->currentStoreId = $storeId;
@@ -114,12 +122,17 @@ class GiftcardProductExport extends AbstractCron
             if ($orderStatus == 'pending' && !in_array($paymentMethod, $allowedPending)) {
                 continue;
             } else {
-                if ($this->leatConnector->getConfig()->isGiftcardEnabled($storeId)) {
+                if ($this->leatConnector->getConfig()->isGiftcardEnabled($storeId)
+                    && !$this->isLeftToOrderExport($order)
+                ) {
                     try {
                         $this->connection->beginTransaction();
 
-                        $this->giftcardPurchaseBuilder->buildGiftcardPurchaseByOrderItem($order, $orderItem);
-                        $this->markOrderItem($orderItem);
+                        // The order export may have created the giftcards since the item was loaded.
+                        if ($this->giftcardPurchaseBuilder->lockUnexportedItems([$orderItem])) {
+                            $this->giftcardPurchaseBuilder->buildGiftcardPurchaseByOrderItem($order, $orderItem);
+                            $this->giftcardPurchaseBuilder->markOrderItem($orderItem);
+                        }
 
                         $this->connection->commit();
                     } catch (\Throwable $e) {
@@ -137,22 +150,41 @@ class GiftcardProductExport extends AbstractCron
     }
 
     /**
-     * Mark order as exported to Leat
+     * In Order API mode the order export creates the giftcards in the order's own job (OrderApiBuilder); this cron
+     * must leave those orders alone, or the giftcards are created twice. True when OrderExport will pick the order
+     * up: Order API export enabled for the customer's store, customer in the mapped Leat groups, order not
+     * exported yet, allowed status, and created within OrderExport::ORDER_RETRIEVAL_CUTOFF. Everything else (guest
+     * orders, legacy export, older orders, ...) still gets its giftcards from this cron.
      *
-     * @param Order $order
-     * @return void
+     * @param OrderInterface $order
+     * @return bool
+     * @throws \Magento\Framework\Exception\LocalizedException
      */
-    protected function markOrderItem(OrderItemInterface $orderItem): void
+    protected function isLeftToOrderExport(OrderInterface $order): bool
     {
-        if ($orderItem->getParentItemId()) {
-            $parentOrderItem = $this->orderItemRepository->get($orderItem->getParentItemId());
-            $this->markOrderItem($parentOrderItem);
+        $customerId = (int) $order->getCustomerId();
+        $cutoff = $this->dateTime->gmtDate(null, strtotime(OrderExport::ORDER_RETRIEVAL_CUTOFF, time()));
+        if (!$customerId
+            || $order->getExportedToLeat()
+            || !in_array($order->getStatus(), OrderExport::ALLOWED_ORDER_STATUS, true)
+            || (string) $order->getCreatedAt() < $cutoff
+        ) {
+            return false;
         }
 
-        $orderItem->setGiftcardExportedToLeat(true);
-        $orderItem->setGiftcardExportedToLeatAt(new \DateTime());
+        // OrderExport runs per store over the mapped customers of that store, with that store's config.
+        $customer = $this->customerCollectionFactory->create()
+            ->addAttributeToFilter('entity_id', $customerId)
+            ->addAttributeToFilter('group_id', ['in' => $this->leatConnector->getConfig()->getCustomerGroupMapping()])
+            ->getFirstItem();
+        $customerStoreId = (int) $customer->getStoreId();
+        if (!$customer->getId() || !isset($this->storeManager->getStores()[$customerStoreId])) {
+            return false;
+        }
 
-        $this->orderItemRepository->save($orderItem);
+        $config = $this->leatConnector->getConfig();
+        return $config->getIsOrderExportEnabled($customerStoreId)
+            && !$config->getIsLegacyOrderExportEnabled($customerStoreId);
     }
 
     /**
