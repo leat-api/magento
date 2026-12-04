@@ -6,6 +6,7 @@ namespace Leat\AsyncQueue\Service;
 
 use Leat\AsyncQueue\Api\JobRepositoryInterface;
 use Leat\AsyncQueue\Exception\IllegalJobException;
+use Leat\AsyncQueue\Model\ResourceModel\Job\BlockExemptions;
 use Leat\AsyncQueue\Model\Job;
 use Leat\AsyncQueue\Model\Queue\Request\RequestTypePool;
 use Leat\AsyncQueue\Model\Queue\Request\TypeInterface;
@@ -62,7 +63,8 @@ class JobDigest
         protected JobCollectionFactory   $jobCollectionFactory,
         protected DateTime               $dateTime,
         protected RequestTypePool        $requestTypePool,
-        protected LockManagerInterface   $lockManager
+        protected LockManagerInterface   $lockManager,
+        protected BlockExemptions        $blockExemptions
     ) {
     }
 
@@ -176,6 +178,11 @@ class JobDigest
             }
 
             if ($exception !== null) {
+                // An IllegalJobException completes the job in handleException(); persist that, otherwise the
+                // job stays open and hasUncompletedParent() blocks every following job of the customer.
+                if ($job->getCompleted()) {
+                    $this->jobRepository->save($job);
+                }
                 // Continue running the next job as the requests in a job are sequential
                 return;
             }
@@ -234,12 +241,8 @@ class JobDigest
      */
     public function validateJob(Job $job): bool
     {
-        $result = true;
-        if ($this->jobRepository->hasUncompletedParent($job)) {
-            $result = false;
-        }
-
-        return $result;
+        // An earlier open job of the customer holds this one back, unless an exemption lets it through.
+        return !$this->jobRepository->hasUncompletedParent($job) || $this->blockExemptions->isExempt($job);
     }
 
     /**

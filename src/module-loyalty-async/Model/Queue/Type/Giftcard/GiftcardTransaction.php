@@ -22,6 +22,7 @@ use Leat\Loyalty\Model\Transaction\LoyaltyTransactionHash;
 use Leat\Loyalty\Model\Transaction\LoyaltyTransactionOrderItems;
 use Leat\LoyaltyAsync\Model\Connector\AsyncConnector;
 use Leat\LoyaltyAsync\Model\Queue\Type\Contact\Credit\Transaction;
+use Leat\LoyaltyAsync\Model\ResourceModel\GiftcardOrderItem;
 use Magento\Sales\Api\OrderItemRepositoryInterface;
 use Magento\Store\Model\StoreManagerInterface;
 
@@ -35,11 +36,30 @@ class GiftcardTransaction extends Transaction
 
     public const string GIFTCARD_IS_NOT_UPGRADEABLE_ERROR = 'giftcard is not upgradeable';
 
+    /**
+     * The transaction UUID is written to the order item column by column (GiftcardOrderItem), never by saving a
+     * possibly cached order item.
+     *
+     * @param OrderItemRepositoryInterface $orderItemRepository
+     * @param GiftcardResource $giftcardResource
+     * @param GiftcardHelper $giftcardHelper
+     * @param GiftcardTransactionHash $giftcardTransactionHash
+     * @param GiftcardOrderItem $giftcardOrderItemResource Stores the transaction UUID on the order item
+     * @param LoyaltyTransactionOrderItems $orderItems
+     * @param LoyaltyTransactionHash $transactionHash
+     * @param Config $config
+     * @param ContactResource $contactResource
+     * @param ConnectorPool $connectorPool
+     * @param StoreManagerInterface $storeManager
+     * @param AsyncConnector $connector
+     * @param array $data
+     */
     public function __construct(
         protected OrderItemRepositoryInterface $orderItemRepository,
         protected GiftcardResource $giftcardResource,
         protected GiftcardHelper $giftcardHelper,
         protected GiftcardTransactionHash $giftcardTransactionHash,
+        protected GiftcardOrderItem $giftcardOrderItemResource,
         LoyaltyTransactionOrderItems $orderItems,
         LoyaltyTransactionHash $transactionHash,
         Config $config,
@@ -85,8 +105,6 @@ class GiftcardTransaction extends Transaction
             return null;
         }
 
-        $this->saveGiftcardObjectUuid($this->getData(self::DATA_ORDER_ITEM_ID_KEY));
-
         $result = null;
         try {
             $result = $this->giftcardResource->createGiftcardTransaction(
@@ -99,6 +117,8 @@ class GiftcardTransaction extends Transaction
                 ],
                 $this->getData($this->getStoreId())
             );
+            // The order export needs the transaction UUID (not the giftcard UUID) on the line item result.
+            $this->saveGiftcardObjectUuid($this->getData(self::DATA_ORDER_ITEM_ID_KEY), $result->getUuid());
             $this->getLogger('giftcard-transaction')->log(sprintf(
                 'Created giftcard transaction | giftcard uuid: %s | amount: %s | transaction hash: %s',
                 $this->getData(self::DATA_GIFTCARD_UUID_KEY),
@@ -122,22 +142,21 @@ class GiftcardTransaction extends Transaction
     }
 
     /**
+     * Adds the giftcard transaction UUID to the order item (and its parent) so the order export can link it on a
+     * line item of its own, and knows how many of the item's giftcards have been processed. Written to the column
+     * only: saving a cached order item here wrote a stale `giftcard_exported_to_leat` back (see GiftcardOrderItem).
+     *
+     * @param int|string|null $orderItemId
+     * @param string $transactionUuid
      * @return void
-     * @throws \Exception
      */
-    protected function saveGiftcardObjectUuid($orderItemId): void
+    protected function saveGiftcardObjectUuid($orderItemId, string $transactionUuid): void
     {
         try {
             if ($orderItemId) {
-                $orderItem = $this->orderItemRepository->get($orderItemId);
-                $orderItem->setData('leat_giftcard_object_uuid', $this->getData(self::DATA_GIFTCARD_UUID_KEY));
-                $this->orderItemRepository->save($orderItem);
-
-                if ($orderItem->getParentItemId()) {
-                    $this->saveGiftcardObjectUuid($orderItem->getParentItemId());
-                }
+                $this->giftcardOrderItemResource->addTransactionUuid((int) $orderItemId, $transactionUuid);
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->getLogger('giftcard-transaction')->log(sprintf(
                 'Error saving giftcard UUID to order item | %s | %s',
                 $e->getMessage(),

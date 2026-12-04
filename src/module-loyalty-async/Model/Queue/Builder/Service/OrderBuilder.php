@@ -7,12 +7,11 @@ namespace Leat\LoyaltyAsync\Model\Queue\Builder\Service;
 use Leat\AsyncQueue\Api\Data\JobInterface;
 use Leat\AsyncQueue\Model\Builder\JobBuilder;
 use Leat\AsyncQueue\Model\Queue\Request\RequestTypePool;
+use Leat\Loyalty\Helper\GiftcardHelper;
 use Leat\Loyalty\Model\Config;
-use Leat\Loyalty\Setup\Patch\Data\AddLeatGiftcardAttribute;
 use Leat\LoyaltyAsync\Model\Queue\Builder\LoyaltyJobBuilder;
 use Leat\LoyaltyAsync\Model\Queue\Type\Contact\Credit\Transaction;
 use Leat\LoyaltyAsync\Model\Queue\Type\Contact\Order\Balance\Transaction\OrderItemTransaction;
-use Magento\Catalog\Api\Data\ProductInterface;
 use Magento\Catalog\Model\ResourceModel\Product;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\Data\OrderItemInterface;
@@ -27,7 +26,8 @@ class OrderBuilder
         protected LoyaltyJobBuilder $jobBuilder,
         protected RequestTypePool $requestTypePool,
         protected Product $productResource,
-        protected Config $config
+        protected Config $config,
+        protected GiftcardHelper $giftcardHelper
     ) {
     }
 
@@ -106,8 +106,7 @@ class OrderBuilder
         $filterGiftcardProducts = !$this->config->getGiftcardPointExclusionStatus((int) $order->getStoreId());
         $orderItems = [];
         foreach ($order->getItems() as $orderItem) {
-            $product = $orderItem->getProduct();
-            if ($orderItem->isDummy() || ($filterGiftcardProducts && $product && $this->isLeatGiftcard($product))) {
+            if ($orderItem->isDummy() || ($filterGiftcardProducts && $this->giftcardHelper->itemIsGiftcard($orderItem))) {
                 continue;
             }
 
@@ -115,17 +114,5 @@ class OrderBuilder
         }
 
         return $orderItems;
-    }
-
-    /**
-     * Check if the product is a gift card product.
-     *
-     * @param ProductInterface $product
-     * @return bool
-     */
-    protected function isLeatGiftcard(ProductInterface $product): bool
-    {
-        $giftcardAttrValue = $product->getData(AddLeatGiftcardAttribute::GIFTCARD_ATTRIBUTE_CODE);
-        return $giftcardAttrValue && $giftcardAttrValue !== '0';
     }
 }

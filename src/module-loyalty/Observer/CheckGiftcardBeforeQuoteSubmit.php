@@ -7,6 +7,7 @@ use Leat\Loyalty\Api\AppliedGiftCardRepositoryInterface;
 use Leat\Loyalty\Model\Connector;
 use Leat\Loyalty\Model\GiftCard\ApplicationService;
 use Leat\Loyalty\Model\GiftCard\ValidatorService;
+use Leat\Loyalty\Model\LogFilter;
 use Magento\Framework\Event\Observer;
 use Magento\Framework\Event\ObserverInterface;
 use Magento\Framework\Exception\LocalizedException;
@@ -15,11 +16,19 @@ use Magento\Sales\Api\Data\OrderInterface;
 
 class CheckGiftcardBeforeQuoteSubmit implements ObserverInterface
 {
+    /**
+     * @param AppliedGiftCardRepositoryInterface $appliedGiftCardRepository
+     * @param ApplicationService $applicationService
+     * @param ValidatorService $validatorService
+     * @param Connector $leatConnector
+     * @param LogFilter $logFilter Masks the gift card code in the logged message the same way as everywhere else
+     */
     public function __construct(
         protected AppliedGiftCardRepositoryInterface $appliedGiftCardRepository,
         protected ApplicationService $applicationService,
         protected ValidatorService $validatorService,
         protected Connector $leatConnector,
+        protected LogFilter $logFilter,
     ) {
     }
 
@@ -67,7 +76,7 @@ class CheckGiftcardBeforeQuoteSubmit implements ObserverInterface
             }
         } catch (LocalizedException $e) {
             // The customer sees the full code in the message, the log file must not.
-            $message = $code === '' ? $e->getMessage() : str_replace($code, '***' . substr($code, -4), $e->getMessage());
+            $message = $code === '' ? $e->getMessage() : str_replace($code, $this->logFilter->mask($code), $e->getMessage());
             $logger->log('checkout failure: ' . $message);
             throw $e;
         } catch (\Exception $e) {

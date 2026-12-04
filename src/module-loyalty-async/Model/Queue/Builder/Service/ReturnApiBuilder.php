@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Leat\LoyaltyAsync\Model\Queue\Builder\Service;
 
 use Leat\AsyncQueue\Api\Data\JobInterface;
+use Leat\LoyaltyAsync\Model\Queue\Type\Contact\Order\CreateAndProcess as OrderCreateAndProcess;
 use Leat\LoyaltyAsync\Model\Queue\Type\Contact\Order\Return\CreateAndProcess;
 use Magento\Sales\Api\Data\CreditmemoInterface;
 use Magento\Sales\Api\Data\CreditmemoItemInterface;
 use Magento\Sales\Api\Data\OrderInterface;
+use Magento\Sales\Api\Data\OrderItemInterface;
 use Magento\Sales\Model\Order;
 use \Piggy\Api\Models\Orders\Order as LeatOrder;
+use Piggy\Api\Models\Orders\LineItem as LeatLineItem;
 
 /**
  * Builds async queue jobs and payloads for order return exports.
@@ -84,7 +87,7 @@ class ReturnApiBuilder extends OrderApiBuilder
         $data = [
             'external_identifier' => $this->getReturnExternalIdentifier($creditmemo),
             'status' => $this->getReturnStatus($creditmemo),
-            'order' => ['external_identifier' => $this->getExternalIdentifier()],
+            'order' => ['external_identifier' => $this->getExternalIdentifier() . $this->getOrderExportSuffix()],
         ];
 
         $lineItems = $this->getReturnLineItems($order, $creditmemo);
@@ -169,9 +172,9 @@ class ReturnApiBuilder extends OrderApiBuilder
     /**
      * Builds line items for a credit memo by matching its items to original order items.
      *
-     * When a matching Leat line item is found, amounts are taken from Leat and scaled
-     * proportionally by (creditmemo qty / leat qty) to respect partial returns.
-     * Falls back to creditmemo-derived amounts when no Leat line item matches.
+     * Amounts come from the credit memo, capped at what the matching Leat line still has. A giftcard item sent
+     * as several lines has its return spread over them (see spreadOverLeatLines()). Items without a matching
+     * Leat line with value left are logged and skipped.
      *
      * @param Order $order Original order.
      * @param CreditmemoInterface $creditmemo Credit memo being exported.
@@ -211,12 +214,13 @@ class ReturnApiBuilder extends OrderApiBuilder
             $discountAmount = $this->getCreditmemoItemDiscountAmount($creditmemoItem);
             $totalAmount = $this->getPrice($creditmemoItem->getBaseRowTotal()) - $discountAmount;
 
-            $leatLineItem = $leatLineItemsByExtId[$this->getOrderItemExternalIdentifier($orderItem)] ?? null;
-            $leatItemQty = (int) ($leatLineItem?->getQuantity() ?? 0);
-            $leatItemTotalAmount = (int) ($leatLineItem?->getTotalAmount() ?? 0);
-            $leatItemDiscountAmount = (int) ($leatLineItem?->getDiscountAmount() ?? 0);
-
-            if ($leatItemQty <= 0 || $leatItemTotalAmount <= 0 && $leatItemDiscountAmount <= 0) {
+            $returnLines = $this->spreadOverLeatLines(
+                $this->getLeatLinesForOrderItem($orderItem, $leatLineItemsByExtId),
+                $returnQty,
+                $totalAmount,
+                $discountAmount
+            );
+            if (!$returnLines) {
                 $this->connector->getLogger('order-returns')->log(sprintf(
                     'No value left to subtract from Leat line item for order item ID: %s | external_identifier: %s',
                     $orderItem->getItemId(),
@@ -225,15 +229,80 @@ class ReturnApiBuilder extends OrderApiBuilder
                 continue;
             }
 
-            $lineItems[] = $this->buildLineItemCore(
-                $orderItem,
-                min($returnQty, $leatItemQty),
-                min($totalAmount, $leatItemTotalAmount),
-                min($discountAmount, $leatItemDiscountAmount)
-            );
+            foreach ($returnLines as [$identifier, $qty, $total, $discount]) {
+                $lineItems[] = $this->buildLineItemCore($orderItem, $qty, $total, $discount, null, $identifier);
+            }
         }
 
         return $lineItems;
+    }
+
+    /**
+     * The Leat lines of an order item, in order. A giftcard item can be sent as several lines (one per giftcard
+     * transaction, see OrderApiBuilder::splitByGiftcardTransactions()); the identifiers are generated, not parsed,
+     * so a SKU that happens to end in a suffix never matches another item's line.
+     *
+     * @param OrderItemInterface $orderItem
+     * @param array<string, LeatLineItem> $leatLineItemsByExtId
+     * @return array<string, LeatLineItem>
+     */
+    protected function getLeatLinesForOrderItem(OrderItemInterface $orderItem, array $leatLineItemsByExtId): array
+    {
+        $lines = [];
+        $maxLines = max(1, (int) $orderItem->getQtyOrdered());
+        for ($index = 0; $index < $maxLines; $index++) {
+            $identifier = $this->getSplitLineExternalIdentifier($orderItem, $index) . $this->getOrderExportSuffix();
+            if (isset($leatLineItemsByExtId[$identifier])) {
+                $lines[$identifier] = $leatLineItemsByExtId[$identifier];
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Spreads a returned quantity over the Leat lines of the item, skipping lines with nothing left (already
+     * returned). Amounts are shared per unit and the last line used takes the rest; every line is capped at what
+     * Leat still has on it. For an item on one line this is the old behaviour.
+     *
+     * @param array<string, LeatLineItem> $leatLines
+     * @param int $returnQty
+     * @param int $totalAmount
+     * @param int $discountAmount
+     * @return array<int, array{0: string, 1: int, 2: int, 3: int}> identifier, quantity, total, discount
+     */
+    protected function spreadOverLeatLines(array $leatLines, int $returnQty, int $totalAmount, int $discountAmount): array
+    {
+        $leatLines = array_filter(
+            $leatLines,
+            fn(LeatLineItem $line) => (int) $line->getQuantity() > 0
+                && ((int) $line->getTotalAmount() > 0 || (int) $line->getDiscountAmount() > 0)
+        );
+
+        $result = [];
+        $lastIdentifier = array_key_last($leatLines);
+        foreach ($leatLines as $identifier => $leatLine) {
+            if ($returnQty <= 0) {
+                break;
+            }
+
+            $qty = min($returnQty, (int) $leatLine->getQuantity());
+            $takesRest = $qty === $returnQty || $identifier === $lastIdentifier;
+            $total = $takesRest ? $totalAmount : intdiv($totalAmount * $qty, $returnQty);
+            $discount = $takesRest ? $discountAmount : intdiv($discountAmount * $qty, $returnQty);
+            $result[] = [
+                $identifier,
+                $qty,
+                min($total, (int) $leatLine->getTotalAmount()),
+                min($discount, (int) $leatLine->getDiscountAmount()),
+            ];
+
+            $returnQty -= $qty;
+            $totalAmount -= $total;
+            $discountAmount -= $discount;
+        }
+
+        return $result;
     }
 
     /**
@@ -321,7 +390,7 @@ class ReturnApiBuilder extends OrderApiBuilder
 
             $matchedAmount = null;
             foreach ($creditMemoAmounts as $suffix => $amount) {
-                if (str_ends_with($extId, '_' . $suffix)) {
+                if (str_ends_with($extId, '_' . $suffix . $this->getOrderExportSuffix())) {
                     $matchedAmount = $amount;
                     unset($creditMemoAmounts[$suffix]);
                     break;
@@ -380,7 +449,8 @@ class ReturnApiBuilder extends OrderApiBuilder
      */
     protected function getReturnExternalIdentifier(CreditmemoInterface $creditmemo): string
     {
-        return $this->getExternalIdentifier(sprintf('RETURN_%s', $creditmemo->getIncrementId()));
+        return $this->getExternalIdentifier(sprintf('RETURN_%s', $creditmemo->getIncrementId()))
+            . $this->getOrderExportSuffix();
     }
 
     /**
@@ -427,14 +497,14 @@ class ReturnApiBuilder extends OrderApiBuilder
 
         try {
             $leatOrder = $this->connector->getConnection()->orders->find([
-                'external_identifier' => $this->getExternalIdentifier(),
+                'external_identifier' => $this->getExternalIdentifier() . $this->getOrderExportSuffix(),
             ]);
             $this->setLeatOrder($leatOrder);
             return $leatOrder;
         } catch (\Throwable $e) {
             $this->connector->getLogger('order-returns')->log(sprintf(
                 'Failed to fetch Leat order for external_identifier: %s | error: %s',
-                $this->getExternalIdentifier(),
+                $this->getExternalIdentifier() . $this->getOrderExportSuffix(),
                 $e->getMessage()
             ));
             throw $e;
@@ -448,5 +518,16 @@ class ReturnApiBuilder extends OrderApiBuilder
     public function setLeatOrder(?LeatOrder $leatOrder): void
     {
         $this->leatOrder = $leatOrder;
+    }
+
+    /**
+     * An order an admin re-sent with a suffix (CreateAndProcess::DATA_ADMIN_EXPORT_SUFFIX_KEY) is known in Leat by
+     * its suffixed identifiers, so the return must use them too. Empty for every other order.
+     *
+     * @return string
+     */
+    protected function getOrderExportSuffix(): string
+    {
+        return OrderCreateAndProcess::normalizeExportSuffix($this->getOrder()?->getData('leat_export_suffix'));
     }
 }

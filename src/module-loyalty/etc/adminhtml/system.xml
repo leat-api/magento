@@ -301,7 +301,7 @@
                 <field id="disable_giftcard_points_exclusion" type="select" translate="label,comment" showInDefault="1" showInWebsite="1" showInStore="1">
                     <label>Disable Giftcard Points Exclusion</label>
                     <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
-                    <comment>Allow customers to earn points when purchasing gift cards.</comment>
+                    <comment>Allow customers to earn points when purchasing gift cards. Only applies to the legacy order export; with the Order API, gift card points exclusion is configured in Leat.</comment>
                 </field>
             </group>
             <group id="giftcard_form"  translate="label" showInDefault="1" showInWebsite="1" showInStore="1" sortOrder="75">

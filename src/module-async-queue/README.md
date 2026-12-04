@@ -205,7 +205,8 @@ class CustomerCreate implements TypeInterface
 ### Job Processing Flow
 
 1. **Selection**: The cron job selects incomplete jobs (limited to prevent memory issues)
-2. **Validation**: Each job is validated (e.g., checking if parent jobs are completed)
+2. **Validation**: Each job is validated (`JobDigest::validateJob()`): an earlier open job of the same customer holds it
+   back, unless a **BlockExemption** lets it through (see Extending)
 3. **Sequential Processing**: Requests are processed in sequence; a failure pauses the job
 4. **Retry Logic**: Failed requests follow a progressive delay pattern:
    - 1st attempt: Immediate retry
@@ -219,6 +220,11 @@ class CustomerCreate implements TypeInterface
 - If a request fails, the entire job is paused until the next processing cycle
 - Failed requests track the failure reason and attempt count
 - After maximum attempts, the request is considered permanently failed
+- A request type can skip the retries when retrying cannot help: it sets the attempt to `JobDigest::MAX_ATTEMPTS` before
+  it throws. `CreateAndProcess` does this for a 4xx from Leat (except 408 and 429): the order payload is invalid, so the request
+  goes straight to *Needs admin intervention* with the field errors in its fail reason.
+- An `IllegalJobException` is different: the job is not allowed to run at all, so the request is marked synced and the
+  job completed (and saved). It disappears from *Needs attention*. Use it only when there is nothing for an admin to do.
 - Email alerts can notify administrators of persistent failures
 
 ### Performance Considerations
@@ -258,8 +264,9 @@ one failing request). Both are the same grid, the second with a preset filter.
   the cron does not run it again, so leftover failures on it are not actionable (the requests still show their own
   status on the job page).
 - **Blocked** means an earlier job of the same customer is still open. *Blocked by job* shows the oldest of those, so a
-  chain of jobs clears one job at a time. Plugins on `JobDigest::validateJob()` can let a job through anyway; the grid
-  follows them through `Model/ResourceModel/Job/Grid/BlockExemptionInterface` (see Extending).
+  chain of jobs clears one job at a time. **BlockExemptions** can let a job through anyway (a job that has to create the
+  contact, a job behind an order that ran out of retries); the queue and the grid use the same list, so *Blocked* is
+  what the cron really does (see Extending).
 - **Job edit page** is the job form plus the listing of its requests. A request opens its own edit page, which links back.
   The payload is shown pretty printed and must be valid JSON (an object or array) before it is saved; a rejected
   payload stays in the form. Completed jobs show when the cleanup cron removes them (`QueueCleanup::RETENTION`).
@@ -288,17 +295,30 @@ controllers check the same permissions.
 
 ### Extending
 
-If a plugin on `JobDigest::validateJob()` lets a job run while earlier jobs are open, add the same rule to the grid:
-implement `BlockExemptionInterface::getSql()` (SQL, true when the job is exempt) and register it in `di.xml`:
+#### BlockExemptions
+
+`Leat\AsyncQueue\Model\ResourceModel\Job\BlockExemptions` is the one list of reasons a job runs although earlier jobs
+of the same customer are still open. `JobDigest::validateJob()` asks it, and the job grid uses it for *Blocked*, so the
+two cannot differ. Do not add a plugin on `validateJob()` for this: the grid would not know about it.
+
+An exemption implements `BlockExemptionInterface::getSql()` (SQL for the waiting job, true when it is exempt) and is
+registered in `di.xml`:
 
 ```xml
-<type name="Leat\AsyncQueue\Model\ResourceModel\Job\Grid\Collection">
+<type name="Leat\AsyncQueue\Model\ResourceModel\Job\BlockExemptions">
     <arguments>
-        <argument name="blockExemptions" xsi:type="array">
+        <argument name="exemptions" xsi:type="array">
             <item name="my_rule" xsi:type="object">Vendor\Module\Model\MyExemption</item>
         </argument>
     </arguments>
 </type>
 ```
 
-`Leat\LoyaltyAsync\Model\ResourceModel\ContactCreateExemption` is the example.
+Registered by `Leat_LoyaltyAsync`:
+
+| Item | Lets a job run when |
+|---|---|
+| `contact_create` (`ContactCreateExemption`) | the customer has an unsynced contact create request in another job that is not an order job (no `create_and_process`) |
+| `rejected_order` (`RejectedOrderExemption`) | every earlier open job of the customer has an order request (`create_and_process`) that ran out of retries. That job waits for an admin, not for this one |
+
+The condition may reference the alias it is given (`job_id`, `relation_id`).

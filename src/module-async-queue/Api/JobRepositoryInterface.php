@@ -57,7 +57,8 @@ interface JobRepositoryInterface
     public function deleteById($jobId): bool;
 
     /**
-     * Check if the job has uncompleted parent jobs
+     * Check if the job has uncompleted parent jobs: earlier open jobs of the same customer and source.
+     *
      * @param \Leat\AsyncQueue\Api\Data\JobInterface $job
      * @return bool
      */

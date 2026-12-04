@@ -44,18 +44,18 @@
         </arguments>
     </type>
 
-    <!-- The job grid must not call a job blocked when the JobValidation plugin below lets it run -->
-    <type name="Leat\AsyncQueue\Model\ResourceModel\Job\Grid\Collection">
+    <!-- Jobs the queue lets run although earlier jobs of the customer are open; the job grid uses the same list -->
+    <type name="Leat\AsyncQueue\Model\ResourceModel\Job\BlockExemptions">
         <arguments>
-            <argument name="blockExemptions" xsi:type="array">
+            <argument name="exemptions" xsi:type="array">
                 <item name="contact_create" xsi:type="object">Leat\LoyaltyAsync\Model\ResourceModel\ContactCreateExemption</item>
+                <item name="rejected_order" xsi:type="object">Leat\LoyaltyAsync\Model\ResourceModel\RejectedOrderExemption</item>
             </argument>
         </arguments>
     </type>
 
     <!-- Plugins for job handling -->
     <type name="Leat\AsyncQueue\Service\JobDigest">
-        <plugin name="leat_loyalty_job_validate" type="Leat\LoyaltyAsync\Plugin\JobDigest\JobValidation"/>
         <plugin name="leat_loyalty_async_queue_exception_handler"
                 type="Leat\LoyaltyAsync\Plugin\JobDigest\ExceptionHandler"/>
     </type>

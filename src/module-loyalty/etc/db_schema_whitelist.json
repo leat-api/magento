@@ -11,7 +11,8 @@
             "leat_loyalty_applied_coupons": true,
             "discount_description_array": true,
             "discount_amount_array": true,
-            "base_discount_amount_array": true
+            "base_discount_amount_array": true,
+            "leat_export_suffix": true
         }
     },
     "quote": {

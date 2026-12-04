@@ -1,5 +1,24 @@
 # Leat Loyalty Module Changelog
 
+# 2.3.0 - Order export fixes: giftcards, rejected orders
+
+## FIXES
+* Order API export: giftcard lines are no longer left out of the payload.
+  **Upgrade note:** giftcards now earn points unless the earn rule in Leat has an exclusion for them. Add that exclusion before upgrading.
+* Giftcard lines are sent as `result` (with the transaction UUID) instead of `offer`.
+* A giftcard item with quantity > 1 is sent as one line per giftcard, so every giftcard transaction is linked (Leat takes one `result` per line). Returns are spread over the lines.
+* A giftcard order is one queue job: giftcards first (created and emailed), then the order.
+* An order Leat rejects because its identifier already exists can be re-sent from the admin: set `admin_export_suffix` on the order request payload (e.g. `ADMIN`) and reset the attempts. Refunds of that order use the same suffix.
+* Orders without line items are no longer sent.
+* One definition of "giftcard" (`GiftcardHelper::productIsGiftcard()`) for the giftcard cron, the order export and the storefront: a flagged configurable or its simple/virtual child. A simple with only `giftcard_value` no longer makes the export wait 2 hours.
+* A Leat 4xx on an order is no longer retried; it shows as *Needs admin intervention* with the Leat `errors` and no longer blocks the customer's later jobs.
+* A job completed by an `IllegalJobException` is now saved as completed.
+
+## CHANGES
+* **Database:** `sales_order_item.leat_giftcard_object_uuid` is now `text` with a JSON list of transaction UUIDs (a single UUID saved before still reads as a list of one). Run `setup:upgrade`.
+* **Database:** new column `sales_order.leat_export_suffix`: the suffix an order was sent to Leat with, used by refunds.
+* **Breaking:** `BlockExemptions` is the one list of block exemptions for the queue and the job grid. The `JobValidation` plugin is removed and `JobDigest` has a new constructor argument. See the AsyncQueue README.
+
 # 2.1.0 - Async queue admin
 
 ## NEW FEATURES

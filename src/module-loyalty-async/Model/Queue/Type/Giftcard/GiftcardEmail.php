@@ -47,7 +47,12 @@ class GiftcardEmail extends LeatGenericType
     }
 
     /**
-     * @inheritDoc
+     * Sends the giftcard to its recipient. The giftcard UUID is the result of the previous request (the giftcard
+     * transaction, which passes on the giftcard UUID).
+     *
+     * @return mixed
+     * @throws \InvalidArgumentException
+     * @throws \RuntimeException
      */
     protected function execute(): mixed
     {

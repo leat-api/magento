@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Leat\AsyncQueue\Model\ResourceModel\Job\Grid;
 
 use Leat\AsyncQueue\Model\RequestStatus;
+use Leat\AsyncQueue\Model\ResourceModel\Job\BlockExemptions;
 use Magento\Framework\Data\Collection\Db\FetchStrategyInterface as FetchStrategy;
 use Magento\Framework\Data\Collection\EntityFactoryInterface as EntityFactory;
 use Magento\Framework\Event\ManagerInterface as EventManager;
@@ -19,23 +20,23 @@ use Psr\Log\LoggerInterface as Logger;
 class Collection extends SearchResult
 {
     /**
-     * @var BlockExemptionInterface[]
+     * @var BlockExemptions
      */
-    private array $blockExemptions;
+    private BlockExemptions $blockExemptions;
 
     /**
-     * @param BlockExemptionInterface[] $blockExemptions jobs the cron lets through although earlier jobs are open
+     * @param BlockExemptions $blockExemptions jobs the cron lets through although earlier jobs are open
      */
     public function __construct(
         EntityFactory $entityFactory,
         Logger $logger,
         FetchStrategy $fetchStrategy,
         EventManager $eventManager,
+        BlockExemptions $blockExemptions,
         $mainTable,
         $resourceModel = null,
         $identifierName = null,
-        $connectionName = null,
-        array $blockExemptions = []
+        $connectionName = null
     ) {
         // Set first: the parent constructor builds the select.
         $this->blockExemptions = $blockExemptions;
@@ -80,14 +81,15 @@ class Collection extends SearchResult
             . ' FROM ' . $connection->getTableName('customer_entity') . ' AS ce'
             . ' WHERE ce.entity_id = CAST(main_table.relation_id AS UNSIGNED))'
         );
-        // Oldest earlier job of the same customer that is still open: this is what holds the job back.
-        // Unless an exemption applies: then the cron runs the job anyway (see JobDigest::validateJob plugins).
-        $exempt = array_map(fn(BlockExemptionInterface $e) => $e->getSql('main_table'), $this->blockExemptions);
-        $notExempt = $exempt ? ' AND NOT (' . implode(' OR ', $exempt) . ')' : '';
+        // Oldest earlier job of the same customer and source that is still open: this is what holds the job back.
+        // Unless an exemption applies: then the cron runs the job anyway (see JobDigest::validateJob).
+        $exempt = $this->blockExemptions->getSql('main_table');
+        $notExempt = $exempt ? ' AND NOT ' . $exempt : '';
         $blockedBy = new \Zend_Db_Expr(
             '(CASE WHEN main_table.completed = 0 AND main_table.relation_id IS NOT NULL' . $notExempt . ' THEN'
             . ' (SELECT MIN(j2.job_id) FROM ' . $connection->getTableName('async_queue_job') . ' AS j2'
-            . ' WHERE j2.relation_id = main_table.relation_id AND j2.completed = 0'
+            . ' WHERE j2.relation_id = main_table.relation_id AND j2.source_id <=> main_table.source_id'
+            . ' AND j2.completed = 0'
             . ' AND j2.job_id < main_table.job_id) END)'
         );
 

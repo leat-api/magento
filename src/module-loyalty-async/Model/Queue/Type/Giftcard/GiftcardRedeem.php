@@ -13,6 +13,7 @@ use Leat\Loyalty\Model\Transaction\Giftcard\GiftcardTransactionHash;
 use Leat\Loyalty\Model\Transaction\LoyaltyTransactionHash;
 use Leat\Loyalty\Model\Transaction\LoyaltyTransactionOrderItems;
 use Leat\LoyaltyAsync\Model\Connector\AsyncConnector;
+use Leat\LoyaltyAsync\Model\ResourceModel\GiftcardOrderItem;
 use Magento\Sales\Api\OrderItemRepositoryInterface;
 use Magento\Store\Model\StoreManagerInterface;
 
@@ -22,11 +23,31 @@ class GiftcardRedeem extends GiftcardTransaction
     public const string DATA_GIFTCARD_IS_REFUND = 'giftcard_is_refund';
 
     protected const string TYPE_CODE = 'giftcard_redeem';
+
+    /**
+     * Same dependencies as GiftcardTransaction, plus the applied giftcards of the quote/order being redeemed.
+     *
+     * @param OrderItemRepositoryInterface $orderItemRepository
+     * @param GiftcardResource $giftcardResource
+     * @param GiftcardHelper $giftcardHelper
+     * @param GiftcardTransactionHash $giftcardTransactionHash
+     * @param GiftcardOrderItem $giftcardOrderItemResource
+     * @param AppliedGiftCardRepositoryInterface $appliedGiftCardRepository
+     * @param LoyaltyTransactionOrderItems $orderItems
+     * @param LoyaltyTransactionHash $transactionHash
+     * @param Config $config
+     * @param ContactResource $contactResource
+     * @param ConnectorPool $connectorPool
+     * @param StoreManagerInterface $storeManager
+     * @param AsyncConnector $connector
+     * @param array $data
+     */
     public function __construct(
         protected OrderItemRepositoryInterface $orderItemRepository,
         protected GiftcardResource $giftcardResource,
         protected GiftcardHelper $giftcardHelper,
         protected GiftcardTransactionHash $giftcardTransactionHash,
+        GiftcardOrderItem $giftcardOrderItemResource,
         protected AppliedGiftCardRepositoryInterface $appliedGiftCardRepository,
         LoyaltyTransactionOrderItems $orderItems,
         LoyaltyTransactionHash $transactionHash,
@@ -42,6 +63,7 @@ class GiftcardRedeem extends GiftcardTransaction
             $giftcardResource,
             $giftcardHelper,
             $giftcardTransactionHash,
+            $giftcardOrderItemResource,
             $orderItems,
             $transactionHash,
             $config,
