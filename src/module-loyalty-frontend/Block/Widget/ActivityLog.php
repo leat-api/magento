@@ -203,14 +203,16 @@ class ActivityLog extends GenericWidgetBlock
         if (isset($transaction)) {
             switch (true) {
                 case $transaction instanceof DigitalRewardReception:
-                    if (method_exists($transaction, 'getDigitalReward')) {
-                        return (string) __('Reward redeemed: %1', $transaction->getDigitalReward()->getTitle());
+                    $reward = method_exists($transaction, 'getDigitalReward') ? $transaction->getDigitalReward() : null;
+                    if ($reward) {
+                        return (string) __('Reward redeemed: %1', $reward->getTitle());
                     }
 
                     return (string) __('Digital Reward redemption');
                 case $transaction instanceof PhysicalRewardReception:
-                    if (method_exists($transaction, 'getReward')) {
-                        return (string) __('Reward redeemed: %1', $transaction->getReward()->getTitle());
+                    $reward = method_exists($transaction, 'getReward') ? $transaction->getReward() : null;
+                    if ($reward) {
+                        return (string) __('Reward redeemed: %1', $reward->getTitle());
                     }
 
                     return (string) __('Physical Reward redemption');

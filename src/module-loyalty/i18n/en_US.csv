@@ -138,3 +138,5 @@ No,No
 "This item is a free gift from a voucher. Remove the voucher to remove the gift.","This item is a free gift from a voucher. Remove the voucher to remove the gift."
 "Max amount applied to cart","Max amount applied to cart"
 "How many vouchers of this reward can be applied to one cart. Applying a newer one removes the oldest. Default 1.","How many vouchers of this reward can be applied to one cart. Applying a newer one removes the oldest. Default 1."
+"You have already accepted this referral.","You have already accepted this referral."
+"This email address is already registered, so the referral cannot be applied.","This email address is already registered, so the referral cannot be applied."

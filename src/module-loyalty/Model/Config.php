@@ -64,6 +64,9 @@ class Config
     protected const XML_RAF_POPUP_BUTTON_TEXT = 'leat/refer_a_friend/popup_button_text';
     protected const XML_RAF_POPUP_SUCCESS_MESSAGE = 'leat/refer_a_friend/popup_success_message';
     protected const XML_RAF_POPUP_DISCOUNT_AMOUNT = 'leat/refer_a_friend/popup_discount_amount';
+    protected const XML_RAF_POPUP_RESUME_SHOWN = 'leat/refer_a_friend/popup_resume_shown';
+    protected const XML_RAF_POPUP_ALREADY_USED_ENABLED = 'leat/refer_a_friend/popup_already_used_enabled';
+    protected const XML_RAF_POPUP_ALREADY_USED_MESSAGE = 'leat/refer_a_friend/popup_already_used_message';
 
     // Prepaid Balance Configuration Constants
     protected const XML_PREPAID_BALANCE_ENABLED = 'leat/prepaid_balance/enabled';
@@ -624,6 +627,54 @@ class Config
         );
 
         return (string) ($value ?: __('50% off'));
+    }
+
+    /**
+     * Whether a popup left in state 'shown' is re-shown on later pages even when the URL
+     * parameter is gone (e.g. after a language switch that drops the query string).
+     *
+     * @param int|null $storeId
+     * @return bool
+     */
+    public function isReferralPopupResumeShown(?int $storeId = null): bool
+    {
+        return $this->scopeConfig->isSetFlag(
+            self::XML_RAF_POPUP_RESUME_SHOWN,
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    /**
+     * Whether visitors who already accepted a referral get an "already accepted" notice on a repeat link.
+     *
+     * @param int|null $storeId
+     * @return bool
+     */
+    public function isReferralPopupAlreadyUsedEnabled(?int $storeId = null): bool
+    {
+        return $this->scopeConfig->isSetFlag(
+            self::XML_RAF_POPUP_ALREADY_USED_ENABLED,
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    /**
+     * Get the "already accepted" notice text
+     *
+     * @param int|null $storeId
+     * @return string
+     */
+    public function getReferralPopupAlreadyUsedMessage(?int $storeId = null): string
+    {
+        $value = $this->scopeConfig->getValue(
+            self::XML_RAF_POPUP_ALREADY_USED_MESSAGE,
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+
+        return (string) ($value ?: __('You have already accepted this referral.'));
     }
 
     /**

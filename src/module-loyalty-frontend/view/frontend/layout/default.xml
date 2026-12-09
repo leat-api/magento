@@ -6,7 +6,11 @@
     <body>
         <referenceContainer name="before.body.end">
             <block class="Magento\Framework\View\Element\Template" name="leat.rewards.js.config" template="Leat_LoyaltyFrontend::js/config.phtml"/>
-            <block class="Magento\Framework\View\Element\Template" name="leat.referral.popup.init" template="Leat_LoyaltyFrontend::js/init-referral-popup.phtml"/>
+            <block class="Magento\Framework\View\Element\Template" name="leat.referral.popup.init" template="Leat_LoyaltyFrontend::js/init-referral-popup.phtml">
+                <arguments>
+                    <argument name="view_model" xsi:type="object">Leat\LoyaltyFrontend\ViewModel\ReferralPopup</argument>
+                </arguments>
+            </block>
         </referenceContainer>
     </body>
 </page>

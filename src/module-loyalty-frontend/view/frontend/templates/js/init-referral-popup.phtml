@@ -1,7 +1,15 @@
+<?php
+/**
+ * @var \Magento\Framework\View\Element\Template $block
+ * @var \Magento\Framework\Escaper $escaper
+ * @var \Leat\LoyaltyFrontend\ViewModel\ReferralPopup $viewModel
+ */
+$viewModel = $block->getData('view_model');
+?>
 <script type="text/x-magento-init">
 {
     "*": {
-        "leatReferralPopup": {}
+        "leatReferralPopup": <?= /* @noEscape */ json_encode($viewModel->getJsConfig(), JSON_HEX_TAG | JSON_HEX_AMP) ?>
     }
 }
 </script>
