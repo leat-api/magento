@@ -12,7 +12,8 @@ define([
             accepted = false,
             STATE_SHOWN = 'shown',          // opened but never interacted with (e.g. covered by another overlay)
             STATE_DISMISSED = 'dismissed',  // user closed it
-            STATE_ACCEPTED = 'accepted';    // user submitted the form
+            STATE_ACCEPTED = 'accepted',    // user submitted the form
+            PREFIX = 'leat_referral_';
 
         /**
          * Get the stored popup state for a referral code (empty when unset or storage is unavailable)
@@ -22,7 +23,7 @@ define([
          */
         function getState(code) {
             try {
-                return localStorage.getItem('leat_referral_' + code) || '';
+                return localStorage.getItem(PREFIX + code) || '';
             } catch (e) {
                 return '';
             }
@@ -36,7 +37,7 @@ define([
          */
         function setState(code, state) {
             try {
-                localStorage.setItem('leat_referral_' + code, state);
+                localStorage.setItem(PREFIX + code, state);
             } catch (e) {
                 // storage blocked: popup simply shows again next time
             }
@@ -56,15 +57,97 @@ define([
         }
 
         /**
-         * Check for referral code in URL and show popup if needed
+         * Find the referral code whose popup was shown but never answered
+         *
+         * @returns {String}
+         */
+        function findShownCode() {
+            var i, key;
+
+            try {
+                for (i = 0; i < localStorage.length; i++) {
+                    key = localStorage.key(i);
+                    if (key.indexOf(PREFIX) === 0 && localStorage.getItem(key) === STATE_SHOWN) {
+                        return key.substring(PREFIX.length);
+                    }
+                }
+            } catch (e) {
+                // storage blocked
+            }
+
+            return '';
+        }
+
+        /**
+         * Make the given code the only 'shown' one: any other unanswered code becomes 'dismissed'
+         *
+         * @param {String} code
+         */
+        function makeOnlyShown(code) {
+            var i, key;
+
+            try {
+                for (i = 0; i < localStorage.length; i++) {
+                    key = localStorage.key(i);
+                    if (key.indexOf(PREFIX) === 0 && localStorage.getItem(key) === STATE_SHOWN) {
+                        localStorage.setItem(key, STATE_DISMISSED);
+                    }
+                }
+            } catch (e) {
+                // storage blocked
+            }
+            setState(code, STATE_SHOWN);
+        }
+
+        /**
+         * Show a plain notice (used when the referral was already accepted)
+         *
+         * @param {String} message
+         */
+        function showNotice(message) {
+            var $el = $('<div class="leat-referral-modal"><p class="leat-referral-popup-message"></p></div>');
+
+            $el.find('p').text(message);
+            modal({
+                type: 'popup',
+                title: false,
+                modalClass: 'leat-referral-modal-container',
+                responsive: true,
+                buttons: []
+            }, $el).openModal();
+        }
+
+        /**
+         * Check for referral code in URL (or a still-open one remembered from an earlier page) and show popup if needed
          */
         function initReferralPopup() {
-            var referralCode = getUrlParameter('___referral-code');
+            var referralCode = getUrlParameter('___referral-code'),
+                state;
+
+            // The URL parameter is lost when e.g. a language switcher redirects: fall back to a still-unanswered code
+            if (!referralCode && config.resumeShown) {
+                referralCode = findShownCode();
+            }
 
             if (referralCode) {
-                // Only 'dismissed' / 'accepted' suppress the popup; no cookie or 'shown' re-shows it on reload
-                var state = getState(referralCode);
-                if (state !== STATE_DISMISSED && state !== STATE_ACCEPTED) {
+                state = getState(referralCode);
+
+                if (state === STATE_ACCEPTED && config.alreadyUsedMessage && getUrlParameter('___referral-code')) {
+                    // once per browser session, so refreshing or switching language does not nag
+                    try {
+                        if (!sessionStorage.getItem(PREFIX + 'notice_' + referralCode)) {
+                            sessionStorage.setItem(PREFIX + 'notice_' + referralCode, '1');
+                            showNotice(config.alreadyUsedMessage);
+                        }
+                    } catch (e) {
+                        showNotice(config.alreadyUsedMessage);
+                    }
+
+                    return;
+                }
+
+                // Only 'accepted' suppresses the popup; a dismissed one re-shows when the full URL is opened again
+                if (state !== STATE_ACCEPTED) {
                     // Fetch popup content
                     $.ajax({
                         url: urlBuilder.build('leat/referral/popup'),
@@ -102,8 +185,8 @@ define([
                                 modalInstance.openModal();
 
                                 // Mark as shown; becomes dismissed/accepted only on user action
-                                setState(referralCode, STATE_SHOWN);
-
+                                makeOnlyShown(referralCode);
+                
                                 // Setup event handlers
                                 setupPopupEvents(referralCode);
                             }
@@ -156,6 +239,8 @@ define([
                                 }
                             }, 5000);
                         } else {
+                            // A failed attempt must not make the popup come back on every page
+                            setState(referralCode, STATE_DISMISSED);
                             $('.leat-referral-popup-error').html(response.message).show();
 
                             setTimeout(function() {
@@ -164,6 +249,7 @@ define([
                         }
                     },
                     error: function() {
+                        setState(referralCode, STATE_DISMISSED);
                         submitBtn.prop('disabled', false).removeClass('loading');
                         $('.leat-referral-popup-error').html(
                             $t('An error occurred. Please try again later.')

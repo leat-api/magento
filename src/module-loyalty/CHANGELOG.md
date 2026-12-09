@@ -1,5 +1,16 @@
 # Leat Loyalty Module Changelog
 
+# 2.3.1 - Activity log and referral popup fixes
+
+## FIXES
+* Activity log no longer crashes on a redeemed reward that is missing; it shows the generic "Reward redemption" text instead.
+* Referral popup no longer disappears when the language switcher drops the `___referral-code` URL parameter: a popup that was shown but not answered is shown again on the next page. Opening a referral URL dismisses any other unanswered one, so only one is ever pending. Setting: "Keep Showing Latest Referral Popup Until Answered" (default on).
+* A dismissed referral shows again when its URL is opened; an accepted one does not.
+* Referral popup: a failed subscribe (including an email that is already registered, which now gets its own message) dismisses the referral, so the popup stops reappearing on every page.
+
+## NEW
+* Optional notice when an already accepted referral URL is opened, once per browser session. Settings: "Notify On Already Accepted Referral" (default off) and "Already Accepted Message" (translatable default).
+
 # 2.3.0 - Order export fixes: giftcards, rejected orders
 
 ## FIXES

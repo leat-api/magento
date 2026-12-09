@@ -9,6 +9,8 @@
                 <popup_button_text>Get discount</popup_button_text>
                 <popup_success_message>Thank you! Your discount code will be sent to your email.</popup_success_message>
                 <popup_discount_amount>50% off</popup_discount_amount>
+                <popup_resume_shown>1</popup_resume_shown>
+                <popup_already_used_enabled>0</popup_already_used_enabled>
             </refer_a_friend>
         </leat>
     </default>

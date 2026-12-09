@@ -90,8 +90,17 @@ class Subscribe implements HttpPostActionInterface
             try {
                 $this->contactResource->submitReferredContactCreation($email, $referralCode, $storeId);
             } catch (\Exception $e) {
-                // API messages can reveal e.g. whether an email already exists, so never show them to the visitor
+                // API messages are not shown to the visitor, except the known 'already exists' case below
                 $logger->log('Error processing referral subscription: ' . $e->getMessage());
+
+                // Deliberately revealed: a visitor stuck on a failing popup is worse than disclosing a known email
+                if (stripos($e->getMessage(), 'already exists') !== false) {
+                    return $resultJson->setData([
+                        'success' => false,
+                        'already_exists' => true,
+                        'message' => __('This email address is already registered, so the referral cannot be applied.')
+                    ]);
+                }
 
                 throw new LocalizedException(__('An error occurred. Please try again later.'));
             }

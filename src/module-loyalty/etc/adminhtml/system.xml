@@ -432,6 +432,30 @@
                         <field id="enabled">1</field>
                     </depends>
                 </field>
+                <field id="popup_resume_shown" type="select" translate="label,comment" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Keep Showing Latest Referral Popup Until Answered</label>
+                    <comment>When a referral popup was shown but neither accepted nor dismissed, show it again on following pages even if the URL parameter is lost (e.g. after the language switcher).</comment>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <depends>
+                        <field id="enabled">1</field>
+                    </depends>
+                </field>
+                <field id="popup_already_used_enabled" type="select" translate="label,comment" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Notify On Already Accepted Referral</label>
+                    <comment>When a visitor opens a referral link they already accepted, show a notice instead of doing nothing.</comment>
+                    <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+                    <depends>
+                        <field id="enabled">1</field>
+                    </depends>
+                </field>
+                <field id="popup_already_used_message" type="text" translate="label,comment" showInDefault="1" showInWebsite="1" showInStore="1">
+                    <label>Already Accepted Message</label>
+                    <comment>Text of the notice. Leave empty for the translatable default.</comment>
+                    <depends>
+                        <field id="enabled">1</field>
+                        <field id="popup_already_used_enabled">1</field>
+                    </depends>
+                </field>
             </group>
         </section>
     </system>
